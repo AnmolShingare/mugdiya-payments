@@ -26,6 +26,34 @@ function setBackendUrl(url) {
   }
 }
 
+function getApiToken() {
+  return (localStorage.getItem("MUGDIYA_API_TOKEN") || "").trim();
+}
+
+function setApiToken(token) {
+  if (token && token.trim()) {
+    localStorage.setItem("MUGDIYA_API_TOKEN", token.trim());
+  } else {
+    localStorage.removeItem("MUGDIYA_API_TOKEN");
+  }
+}
+
+function buildGasGetUrl(baseUrl, params) {
+  const qs = new URLSearchParams(params || {});
+  const tok = getApiToken();
+  if (tok) qs.set("token", tok);
+  return `${baseUrl}?${qs.toString()}`;
+}
+
+function escapeHtml(str) {
+  return String(str == null ? "" : str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 // Application State
 const state = {
   stagedFiles: [],       // Array of { id, file, dataUrl, category, name, rotation }
@@ -422,19 +450,23 @@ function renderStagedList() {
 
     el.innerHTML = `
       <div class="staged-thumb-box">
-        <img src="${item.dataUrl}" class="staged-thumb" alt="${item.name}">
+        <img src="${escapeHtml(item.dataUrl)}" class="staged-thumb" alt="${escapeHtml(item.name)}">
         <div class="staged-meta">
-          <span class="staged-name" title="${item.name}">${item.name}</span>
+          <span class="staged-name" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</span>
           <span class="staged-tag ${tagClass}">${tagLabel}</span>
         </div>
       </div>
       <div class="staged-actions">
-        <button type="button" class="btn-rotate" title="Rotate 90° Clockwise" onclick="rotateFile(${item.id})">🔄</button>
-        <button type="button" class="btn-arrow" title="Move Up" ${index === 0 ? 'disabled style="opacity:0.3"' : ''} onclick="moveFile(${index}, -1)">▲</button>
-        <button type="button" class="btn-arrow" title="Move Down" ${index === state.stagedFiles.length - 1 ? 'disabled style="opacity:0.3"' : ''} onclick="moveFile(${index}, 1)">▼</button>
-        <button type="button" class="btn-arrow danger" title="Remove" onclick="removeFile(${item.id})">✕</button>
+        <button type="button" class="btn-rotate" title="Rotate 90° Clockwise">🔄</button>
+        <button type="button" class="btn-arrow btn-move-up" title="Move Up" ${index === 0 ? 'disabled style="opacity:0.3"' : ''}>▲</button>
+        <button type="button" class="btn-arrow btn-move-down" title="Move Down" ${index === state.stagedFiles.length - 1 ? 'disabled style="opacity:0.3"' : ''}>▼</button>
+        <button type="button" class="btn-arrow danger btn-remove-staged" title="Remove">✕</button>
       </div>
     `;
+    el.querySelector('.btn-rotate').addEventListener('click', () => rotateFile(item.id));
+    el.querySelector('.btn-move-up').addEventListener('click', () => moveFile(index, -1));
+    el.querySelector('.btn-move-down').addEventListener('click', () => moveFile(index, 1));
+    el.querySelector('.btn-remove-staged').addEventListener('click', () => removeFile(item.id));
     stagedList.appendChild(el);
   });
 }
@@ -462,8 +494,11 @@ window.rotateFile = async function(id) {
 
   showToast('Rotating photo 90°...');
   const img = new Image();
-  img.src = item.dataUrl;
-  await new Promise(r => img.onload = r);
+  await new Promise((resolve, reject) => {
+    img.onload = resolve;
+    img.onerror = () => reject(new Error(`Cannot rotate "${item.name}" (non-image or corrupt data)`));
+    img.src = item.dataUrl;
+  });
 
   const canvas = document.createElement('canvas');
   // Swap width & height for 90 degree rotation
@@ -545,12 +580,13 @@ async function renderCollageOnCanvas() {
   const headerHeight = 44;
   const innerContentWidth = targetWidth - (paddingX * 2);
 
-  // Load all images asynchronously
+  // Load all images asynchronously (with onerror rejection so non-image/PDF data never deadlocks)
   const loadedImages = await Promise.all(
     state.stagedFiles.map((item) => {
-      return new Promise((resolve) => {
+      return new Promise((resolve, reject) => {
         const img = new Image();
         img.onload = () => resolve({ img, item });
+        img.onerror = () => reject(new Error(`Failed to render "${item.name || 'document'}" as an image. If existing proof is a PDF, clear and attach screenshots manually.`));
         img.src = item.dataUrl;
       });
     })
@@ -687,7 +723,7 @@ async function loadTransactions() {
   try {
     let res, data;
     if (isGAS) {
-      res = await fetch(`${backendUrl}?action=get_transactions&limit=80`);
+      res = await fetch(buildGasGetUrl(backendUrl, { action: 'get_transactions', limit: 80 }));
       data = await res.json();
     } else {
       res = await fetch('/api/transactions?limit=80');
@@ -770,7 +806,7 @@ function renderTransactionList() {
       if (t.is_raw_url) {
         chipHtml = `<span class="tx-chip chip-raw-url" title="Raw URL: click to update">🔴 Raw Link</span>`;
       } else {
-        chipHtml = `<span class="tx-chip chip-has-proof" title="${t.proof_value || ''}">🟢 Proof Attached</span>`;
+        chipHtml = `<span class="tx-chip chip-has-proof" title="${escapeHtml(t.proof_value || '')}">🟢 Proof Attached</span>`;
       }
     } else {
       chipHtml = `<span class="tx-chip chip-needs-proof">🟡 Needs Proof</span>`;
@@ -780,14 +816,14 @@ function renderTransactionList() {
       <div class="tx-target-pill">${isSelected ? '🎯' : '○'}</div>
       <div class="tx-info">
         <div class="tx-row-top">
-          <span class="tx-particulars">${t.particulars || 'Untitled'}</span>
-          <span class="tx-amount">₹${t.amount || '0'}</span>
+          <span class="tx-particulars">${escapeHtml(t.particulars || 'Untitled')}</span>
+          <span class="tx-amount">₹${escapeHtml(t.amount || '0')}</span>
         </div>
         <div class="tx-row-sub">
-          <span>Row #${t.row_id} • ${t.date}</span>
+          <span>Row #${escapeHtml(t.row_id)} • ${escapeHtml(t.date)}</span>
           ${chipHtml}
         </div>
-        ${t.additional_info ? `<div class="tx-extra-notes">${t.additional_info}</div>` : ''}
+        ${t.additional_info ? `<div class="tx-extra-notes">${escapeHtml(t.additional_info)}</div>` : ''}
       </div>
     `;
     txList.appendChild(item);
@@ -812,7 +848,7 @@ function updateSelectedBanner() {
 
     let aiNote = state.aiActive
       ? `🤖 <strong>AI Context:</strong> Gemini will cross-examine your receipt against this row, check for extra labour / partial refunds, and format the audit filename.`
-      : `⚡ <strong>Direct Link:</strong> Receipt will link directly to Row #${selectedTx.row_id} without AI call.`;
+      : `⚡ <strong>Direct Link:</strong> Receipt will link directly to Row #${escapeHtml(selectedTx.row_id)} without AI call.`;
 
     if (selectedTx.has_proof) {
       aiNote += `<br><span style="font-size:10px; color:#fde68a;">⚠️ Existing proof attached. Uploading will merge into an updated film roll.</span>`;
@@ -820,11 +856,12 @@ function updateSelectedBanner() {
 
     selectedTxBanner.innerHTML = `
       <div class="selected-tx-content">
-        <div>🎯 <strong>Target Row #${selectedTx.row_id}:</strong> ${selectedTx.particulars || 'Untitled'} (₹${selectedTx.amount || 0} on ${selectedTx.date || ''})</div>
+        <div>🎯 <strong>Target Row #${escapeHtml(selectedTx.row_id)}:</strong> ${escapeHtml(selectedTx.particulars || 'Untitled')} (₹${escapeHtml(selectedTx.amount || 0)} on ${escapeHtml(selectedTx.date || '')})</div>
         <div style="font-size:10px; margin-top:2px;">${aiNote}</div>
       </div>
-      <button type="button" class="btn-clear-target" onclick="clearTargetSelection()">✕ Auto-Match</button>
+      <button type="button" class="btn-clear-target">✕ Auto-Match</button>
     `;
+    selectedTxBanner.querySelector('.btn-clear-target').addEventListener('click', clearTargetSelection);
   } else {
     selectedTxBanner.classList.remove('hidden');
     selectedTxBanner.className = 'selected-tx-banner';
@@ -956,6 +993,7 @@ btnProcess.addEventListener('click', async () => {
       }
 
       const hasExistingStaged = state.stagedFiles.some(f => f.isExistingProof);
+      const apiToken = getApiToken();
       const payload = {
         action: "process_and_link",
         imagesBase64: imagesBase64,
@@ -966,7 +1004,8 @@ btnProcess.addEventListener('click', async () => {
         fileNames: state.stagedFiles.map(f => f.name),
         useAi: state.aiActive,
         isExistingProofIncluded: hasExistingStaged,
-        skipMergeHandshake: Boolean(hasExistingStaged)
+        skipMergeHandshake: Boolean(hasExistingStaged),
+        ...(apiToken ? { apiToken } : {})
       };
 
       logText.textContent = '3/4 Uploading to Google Drive & updating sheet...';
@@ -1028,7 +1067,8 @@ btnProcess.addEventListener('click', async () => {
         skipMergeHandshake: true,
         fileName: result.suggested_filename,
         userInstructions: userNotes.value.trim(),
-        useAi: false
+        useAi: false,
+        ...(getApiToken() ? { apiToken: getApiToken() } : {})
       };
 
       const mergeResp = await fetch(backendUrl, {
@@ -1055,11 +1095,13 @@ btnProcess.addEventListener('click', async () => {
         addDebugLog(`✅ Successfully linked proof to Row #${rowId}! File: ${result.file_name}`, 'success');
       }
 
-      if (result.gemini_model && result.gemini_model !== 'none') {
-        addDebugLog(`Gemini AI Model used: ${result.gemini_model}`, 'info');
+      const aiModelUsed = (result.gemini_analysis && result.gemini_analysis._ai_model) || result.gemini_model;
+      const aiErr = (result.gemini_analysis && result.gemini_analysis.error) || result.gemini_error;
+      if (aiModelUsed && aiModelUsed !== 'none') {
+        addDebugLog(`Gemini AI Model used: ${aiModelUsed}`, 'info');
       }
-      if (result.gemini_error) {
-        addDebugLog(`Gemini Notice: ${result.gemini_error}`, 'warning');
+      if (aiErr) {
+        addDebugLog(`Gemini Notice: ${aiErr}`, 'warning');
       }
 
       dismissErrorBanner();
@@ -1141,7 +1183,7 @@ async function loadPendingBacklog() {
   try {
     let res, data;
     if (isGAS) {
-      res = await fetch(`${backendUrl}?action=get_pending`);
+      res = await fetch(buildGasGetUrl(backendUrl, { action: 'get_pending' }));
       data = await res.json();
     } else {
       res = await fetch('/api/pending');
@@ -1169,11 +1211,12 @@ function renderPendingBacklog(items) {
     el.className = 'backlog-item';
     el.innerHTML = `
       <div class="backlog-meta">
-        <strong>${item.file_name || 'Receipt'}</strong>
-        <span class="backlog-sub">₹${item.amount || 'Unknown'} • ${item.date || 'Pending'}</span>
+        <strong>${escapeHtml(item.file_name || 'Receipt')}</strong>
+        <span class="backlog-sub">₹${escapeHtml(item.amount || 'Unknown')} • ${escapeHtml(item.date || 'Pending')}</span>
       </div>
-      <button class="btn btn-secondary btn-sm" onclick="reconcileBacklogItem('${item.id || ''}')">Link</button>
+      <button type="button" class="btn btn-secondary btn-sm btn-link-backlog">Link</button>
     `;
+    el.querySelector('.btn-link-backlog').addEventListener('click', () => reconcileBacklogItem(item.id || ''));
     backlogList.appendChild(el);
   });
 }
@@ -1182,7 +1225,12 @@ window.reconcileBacklogItem = async function(itemId) {
   showToast('Reconciling backlog item with Google Sheet...');
   const backendUrl = getBackendUrl();
   try {
-    const payload = itemId ? { action: "clear_backlog", item_id: itemId } : { action: "clear_backlog" };
+    const apiToken = getApiToken();
+    const payload = {
+      action: "clear_backlog",
+      ...(itemId ? { item_id: itemId } : {}),
+      ...(apiToken ? { apiToken } : {})
+    };
     const res = await fetch(backendUrl, {
       method: "POST",
       headers: { "Content-Type": "text/plain;charset=utf-8" },
@@ -1213,7 +1261,10 @@ btnClearBacklog.addEventListener('click', async () => {
     const res = await fetch(backendUrl, {
       method: "POST",
       headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify({ action: "clear_backlog" })
+      body: JSON.stringify({
+        action: "clear_backlog",
+        ...(getApiToken() ? { apiToken: getApiToken() } : {})
+      })
     });
     const data = await res.json();
     if (data.success) {
@@ -1231,6 +1282,8 @@ btnClearBacklog.addEventListener('click', async () => {
 // ============================================================================
 btnSettings.addEventListener('click', () => {
   backendUrlInput.value = getBackendUrl();
+  const tokInput = document.getElementById('api-token-input');
+  if (tokInput) tokInput.value = getApiToken();
   settingsModal.classList.remove('hidden');
 });
 
@@ -1241,6 +1294,8 @@ btnCloseSettings.addEventListener('click', () => {
 btnSaveSettings.addEventListener('click', () => {
   const newUrl = backendUrlInput.value.trim();
   setBackendUrl(newUrl);
+  const tokInput = document.getElementById('api-token-input');
+  if (tokInput) setApiToken(tokInput.value.trim());
   settingsModal.classList.add('hidden');
   showToast('Settings saved. Refreshing sync...');
   loadTransactions();
