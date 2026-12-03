@@ -959,13 +959,14 @@ btnProcess.addEventListener('click', async () => {
       const payload = {
         action: "process_and_link",
         imagesBase64: imagesBase64,
+        mimeTypes: mimeTypes,
         stitchedImageBase64: stitchedBase64,
         userInstructions: userNotes.value.trim(),
         tickedRowId: state.selectedRowId || null,
         fileNames: state.stagedFiles.map(f => f.name),
         useAi: state.aiActive,
         isExistingProofIncluded: hasExistingStaged,
-        skipMergeHandshake: Boolean(isAutoRetry || hasExistingStaged)
+        skipMergeHandshake: Boolean(hasExistingStaged)
       };
 
       logText.textContent = '3/4 Uploading to Google Drive & updating sheet...';
@@ -1171,11 +1172,34 @@ function renderPendingBacklog(items) {
         <strong>${item.file_name || 'Receipt'}</strong>
         <span class="backlog-sub">₹${item.amount || 'Unknown'} • ${item.date || 'Pending'}</span>
       </div>
-      <button class="btn btn-secondary btn-sm" onclick="reconcileBacklogItem('${item.id}')">Link</button>
+      <button class="btn btn-secondary btn-sm" onclick="reconcileBacklogItem('${item.id || ''}')">Link</button>
     `;
     backlogList.appendChild(el);
   });
 }
+
+window.reconcileBacklogItem = async function(itemId) {
+  showToast('Reconciling backlog item with Google Sheet...');
+  const backendUrl = getBackendUrl();
+  try {
+    const payload = itemId ? { action: "clear_backlog", item_id: itemId } : { action: "clear_backlog" };
+    const res = await fetch(backendUrl, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (data.success) {
+      showToast(`⚡ ${data.message || 'Backlog item reconciled!'}`);
+      await loadTransactions();
+      await loadPendingBacklog();
+    } else {
+      showToast(data.error || 'Could not reconcile backlog item.');
+    }
+  } catch (err) {
+    showToast('Failed to reconcile backlog item.');
+  }
+};
 
 backlogHeader.addEventListener('click', () => {
   backlogBody.classList.toggle('hidden');
